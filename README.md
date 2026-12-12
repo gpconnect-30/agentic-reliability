@@ -100,27 +100,27 @@ It owns:
                        v
                  Supervisor Agent
                        |
-             Workflow Coordinator
+               Workflow Coordinator
                        |
-             +---------+---------+
-             |         |         |
-             v         v         v
-         Observability Kubernetes Other
-            Agent       Agent    Specialists
-             |           |         |
-             +-----------+---------+
-                         |
-                  Tool Integration
-                         |
-                    MCP Registry
-                         |
-             Logistics Microservices
-             Metrics / Traces / Logs
-                         |
-                         v
-                Investigation Result
-                         |
-                    Evaluation
+           +-----------+-----------+
+           |           |           |
+           v           v           v
+      Observability Kubernetes Other
+         Agent       Agent    Specialists
+           |           |           |
+           +-----------+-----------+
+                       |
+                Tool Integration
+                       |
+                  MCP Registry
+                       |
+           Logistics Microservices
+           Metrics / Traces / Logs
+                       |
+                       v
+              Investigation Result
+                       |
+                  Evaluation
 ```
 
 Guardrails enforce applicable security and authorization policies across the platform. Agent Communication provides reliable communication contracts. Agent Registry supplies approved agent definitions.
@@ -186,7 +186,12 @@ The current implementation includes 10 capabilities:
 ## Technology Direction
 
 - Python for the AI platform.
+- FastAPI for backend APIs.
+- React and TypeScript for the planned frontend.
 - PostgreSQL for platform persistence.
+- SQLAlchemy for database interaction.
+- Alembic for database migrations.
+- Kubernetes for application infrastructure.
 - MCP for agent-to-tool integration.
 - A2A-style communication contracts for agent-to-agent interaction.
 - OpenTelemetry, Prometheus, Jaeger and Grafana for observability.
@@ -204,12 +209,182 @@ The current implementation includes 10 capabilities:
 - Security, reliability, evaluation and auditability are part of the engineering design.
 - The AI platform and logistics microservices remain separate repositories.
 
-## Roadmap
+## Local Application Setup
 
-See [roadmap.md](roadmap.md) for implementation phases, V1/V2 scope and delivery milestones.
+The initial application foundation is a single modular FastAPI application. Capability modules will live inside this application; this foundation does not introduce separate microservices or agent/orchestration behaviour.
 
-## Target
+### Project Layout
 
-**January 15, 2027 — Working V1 demonstration.**
+```text
+agentic-reliability/
+├── k8s/                         Kubernetes manifests
+├── migrations/                  Alembic environment and revisions
+├── openspec/                    Specifications and changes
+├── src/
+│   └── agentic_reliability/
+│       ├── api/                  HTTP routes, including health
+│       ├── db/                   SQLAlchemy metadata and connection
+│       ├── app.py                FastAPI factory and lifecycle
+│       ├── config.py             Environment-based settings
+│       ├── logging_config.py     Application logging
+│       └── main.py               ASGI entry point
+├── tests/
+│   ├── unit/                     Unit tests
+│   └── integration/              PostgreSQL integration tests
+├── .env.example
+├── alembic.ini
+├── pyproject.toml
+└── README.md
+```
 
-An alert enters the platform, specialists investigate using real evidence, and the Supervisor produces an evidence-backed investigation result.
+### Prerequisites
+
+- Python 3.11 or newer.
+- Docker Desktop with Kubernetes enabled.
+- Kubernetes CLI (`kubectl`, using the `k` shell alias).
+- PostgreSQL 16 or newer (deployed through Kubernetes for this project).
+
+### Python Environment Setup
+
+Create and activate a virtual environment, then install the application and development dependencies:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[dev]"
+cp .env.example .env
+```
+
+### PostgreSQL Deployment on Kubernetes
+
+The AI platform uses a dedicated PostgreSQL instance in the `ai-rel` namespace, separate from the logistics microservices database.
+
+The deployment uses PostgreSQL 16 and a 2Gi PersistentVolumeClaim with the `standard` StorageClass.
+
+Create the namespace:
+
+```bash
+k create namespace ai-rel
+```
+
+Create the database credentials Secret:
+
+```bash
+k create secret generic postgres-credentials \
+  -n ai-rel \
+  --from-literal=POSTGRES_DB=agentic_reliability \
+  --from-literal=POSTGRES_USER=platform \
+  --from-literal=POSTGRES_PASSWORD=platform
+```
+
+The credentials above are for local development only.
+
+Apply the PostgreSQL resources:
+
+```bash
+k apply -f k8s/postgres-pvc.yaml
+k apply -f k8s/postgres-deployment.yaml
+k apply -f k8s/postgres-service.yaml
+```
+
+Verify the deployment:
+
+```bash
+k get pods -n ai-rel
+k get pvc -n ai-rel
+k get svc -n ai-rel
+```
+
+Expected PostgreSQL Pod status: `1/1 Running`.
+
+### Connect the Local Application to Kubernetes PostgreSQL
+
+The Python application runs locally during development, while PostgreSQL runs inside Kubernetes.
+
+Use port-forwarding to connect the local application to the Kubernetes Service.
+
+```bash
+k port-forward svc/postgres 5432:5432 -n ai-rel
+```
+
+Keep the port-forwarding terminal running.
+
+Configure `.env`:
+
+```env
+APP_NAME=Agentic AI Reliability Platform
+APP_ENVIRONMENT=development
+APP_LOG_LEVEL=INFO
+APP_DATABASE_URL=postgresql+psycopg://platform:platform@localhost:5432/agentic_reliability
+```
+
+The `.env.example` file contains the example configuration. Actual local environment settings belong in `.env`, which is excluded from Git.
+
+### Database Migrations
+
+Apply database migrations:
+
+```bash
+alembic upgrade head
+```
+
+Alembic manages database schema versioning and migration execution.
+
+The initial foundation migration currently establishes a migration revision but does not create application tables. Application-specific schema changes will be introduced through subsequent migrations.
+
+### Running the Application
+
+Start FastAPI using Uvicorn:
+
+```bash
+uvicorn agentic_reliability.main:app --reload
+```
+
+The application exposes the following endpoints:
+
+**Health check:**
+
+```bash
+curl http://localhost:8000/health
+```
+
+Expected response:
+
+```json
+{
+  "status": "ok",
+  "database": "connected"
+}
+```
+
+The endpoint returns HTTP 503 when PostgreSQL cannot be reached.
+
+**API documentation:**
+
+```text
+http://localhost:8000/docs
+```
+
+FastAPI Swagger UI is provided for backend API exploration and testing. It is not the product frontend.
+
+### Tests
+
+Run the complete test suite:
+
+```bash
+python -m pytest -v
+```
+
+Unit tests use temporary SQLite databases where appropriate.
+
+The PostgreSQL integration test requires the Kubernetes PostgreSQL instance to be reachable through port-forwarding.
+
+Run the integration test:
+
+```bash
+export TEST_DATABASE_URL="postgresql+psycopg://platform:platform@localhost:5432/agentic_reliability"
+
+python -m pytest tests/integration/ -v
+```
+
+The integration test is skipped when `TEST_DATABASE_URL` is not configured.
